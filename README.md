@@ -19,6 +19,14 @@ machine reading needs and py2max lacks:
   image is not readable.
 - **PNG output** via resvg (`resvg_py` wheel, no native install needed) —
   Claude's file reader presents PNG visually but does not render SVG.
+- **Author documentation the JSON carries but upstream drops** (validated
+  against real Max screen captures): patch cord colors (a red feedback path is
+  deliberate), segmented cord routing (`midpoints`), number/flonum boxes
+  showing their saved initial value instead of the word "number", author-set
+  box colors (`bgcolor`; `textcolor` only when it keeps contrast on this
+  light canvas — authors pick text colors against their own Max theme), and
+  hidden boxes/cords drawn dashed-and-faint rather than invisible (Max hides
+  them in locked view) or misleadingly solid.
 
 What py2max already provided and is reused as-is: signal cables drawn thick
 and amber vs thin grey message cables, green signal ports, message-box flag

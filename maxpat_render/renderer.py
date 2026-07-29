@@ -132,8 +132,125 @@ def _wrapped_text_svg(
 
 
 # --------------------------------------------------------------------------- #
+# Patchlines (delegates geometry to upstream; honors color/midpoints/hidden)
+# --------------------------------------------------------------------------- #
+def _render_patchline(line: object, patcher: Patcher) -> str:
+    src_id = getattr(line, "src", None)
+    dst_id = getattr(line, "dst", None)
+    if not src_id or not dst_id:
+        return ""
+    src_box = patcher._objects.get(src_id)
+    dst_box = patcher._objects.get(dst_id)
+    if not src_box or not dst_box:
+        return ""
+
+    source = getattr(line, "source", [src_id, 0])
+    destination = getattr(line, "destination", [dst_id, 0])
+    src_port = int(source[1]) if len(source) > 1 else 0
+    dst_port = int(destination[1]) if len(destination) > 1 else 0
+
+    x1, y1 = up._get_port_position(src_box, src_port, is_outlet=True)
+    x2, y2 = up._get_port_position(dst_box, dst_port, is_outlet=False)
+
+    out_types = up._outlet_types(src_box)
+    is_signal = src_port < len(out_types) and out_types[src_port] == "signal"
+    # An author-set cord color is deliberate documentation (e.g. a red
+    # feedback path) and wins over the default palette; signal-ness stays
+    # encoded in the stroke width.
+    color = _rgba(getattr(line, "color", None)) or (
+        up.SIGNAL_LINE_COLOR if is_signal else up.LINE_COLOR
+    )
+    width = up.SIGNAL_LINE_WIDTH if is_signal else up.LINE_WIDTH
+
+    # Max hides these cords entirely; draw them dashed and faint instead so
+    # the connection is visible without pretending the author showed it.
+    dash = ' stroke-dasharray="4 3" opacity="0.45"' if _is_hidden(line) else ""
+
+    pts = [(x1, y1)]
+    mids = getattr(line, "midpoints", None)
+    if isinstance(mids, (list, tuple)) and len(mids) >= 2:
+        it = iter(mids)
+        pts.extend(zip(it, it))  # flat [x, y, x, y, ...] pairs
+    pts.append((x2, y2))
+    points = " ".join(f"{px},{py}" for px, py in pts)
+    return (
+        f'<polyline points="{points}" fill="none" stroke="{color}" '
+        f'stroke-width="{width}" stroke-linecap="round" '
+        f'stroke-linejoin="round"{dash} />'
+    )
+
+
+def _rgba(seq: object) -> Optional[str]:
+    return up._rgba_to_css(seq)
+
+
+def _is_hidden(obj: object) -> bool:
+    try:
+        return bool(int(getattr(obj, "hidden", 0) or 0))
+    except (TypeError, ValueError):
+        return False
+
+
+# --------------------------------------------------------------------------- #
 # Box rendering (delegates to upstream, overrides comments/messages/IDs)
 # --------------------------------------------------------------------------- #
+def _luminance(color: object) -> Optional[float]:
+    """Relative luminance of an ``[r,g,b(,a)]`` float list or ``#rrggbb`` hex."""
+    if isinstance(color, str) and color.startswith("#") and len(color) == 7:
+        rgb = [int(color[i : i + 2], 16) / 255 for i in (1, 3, 5)]
+    elif isinstance(color, (list, tuple)) and len(color) >= 3:
+        rgb = [float(c) for c in color[:3]]
+    else:
+        return None
+    r, g, b = rgb
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def _adopt_colors(box: object) -> None:
+    """Copy author-set color attributes into ``_kwds`` where upstream's
+    ``_box_colors`` looks for them. ``from_dict`` leaves loaded attributes on
+    the instance and ``_kwds`` empty, so without this every user-set color is
+    silently dropped.
+
+    ``textcolor`` is adopted only when it keeps contrast against the effective
+    fill: authors pick text colors against their own Max theme (e.g. white on
+    a dark theme), which can be invisible on this render's light canvas.
+    """
+    kw = getattr(box, "_kwds", None)
+    if not isinstance(kw, dict):
+        return
+    for key in ("bgcolor", "bordercolor"):
+        val = getattr(box, key, None)
+        if val is not None and key not in kw:
+            kw[key] = val
+    tc = getattr(box, "textcolor", None)
+    if tc is not None and "textcolor" not in kw:
+        fill = getattr(box, "bgcolor", None) or up._default_fill(box)
+        lt, lf = _luminance(tc), _luminance(fill)
+        if lt is not None and lf is not None and abs(lt - lf) >= 0.3:
+            kw["textcolor"] = tc
+
+
+def _number_value(box: object) -> Optional[str]:
+    """The saved initial value of a number/flonum box, formatted as Max shows
+    it, or None when the file carries no value."""
+    saved = getattr(box, "saved_attribute_attributes", None)
+    initial = None
+    if isinstance(saved, dict):
+        valueof = saved.get("valueof")
+        if isinstance(valueof, dict) and valueof.get("parameter_initial_enable"):
+            pi = valueof.get("parameter_initial")
+            if isinstance(pi, (list, tuple)) and pi:
+                initial = pi[0]
+            elif isinstance(pi, (int, float)):
+                initial = pi
+    is_float = getattr(box, "maxclass", "") == "flonum"
+    if initial is None:
+        return "0." if is_float else "0"  # what an unset box displays in Max
+    if is_float:
+        f = float(initial)
+        return f"{f:g}." if f == int(f) else f"{f:g}"
+    return f"{int(initial)}"
 def _needs_wrap(text: str, w: float, font_size: float) -> bool:
     # 10% grace: a message box was sized by its author to fit its text, so a
     # marginal estimate should stay single-line rather than mis-wrap.
@@ -158,9 +275,19 @@ def _render_box(box: object, show_ids: bool) -> str:
         return ""
     x, y, w, h = r
     maxclass = getattr(box, "maxclass", "newobj")
+    _adopt_colors(box)
     parts: List[str] = []
 
-    if maxclass == "comment":
+    value = _number_value(box) if maxclass in ("number", "flonum") else None
+    if value is not None:
+        fill, stroke, text_color = up._box_colors(box)
+        parts.append(up._rect(x, y, w, h, fill, stroke))
+        parts.append(up._number_glyph(x, y, w, h, stroke))
+        parts.append(up._text_svg(x, y, h, value, text_color, x_offset=10.0))
+        ports = up._render_ports(box, x, y, w, h)
+        if ports:
+            parts.append(ports)
+    elif maxclass == "comment":
         fill, stroke, text_color = up._box_colors(box)
         parts.append(up._rect(x, y, w, h, fill, stroke))
         text = getattr(box, "text", "") or ""
@@ -184,6 +311,10 @@ def _render_box(box: object, show_ids: bool) -> str:
             parts.append(ports)
     else:
         parts.append(up._render_box(box, show_ports=True))
+
+    if _is_hidden(box):
+        # Max doesn't draw hidden boxes at all; keep them visible but faint.
+        parts = [f'<g opacity="0.4">{"".join(parts)}</g>']
 
     if show_ids:
         box_id = getattr(box, "id", None)
@@ -245,7 +376,7 @@ def build_svg(
 
     parts.append("<!-- patchlines -->")
     for line in patcher._lines:
-        s = up._render_patchline(line, patcher)
+        s = _render_patchline(line, patcher)
         if s:
             parts.append(s)
 
