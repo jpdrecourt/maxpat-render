@@ -171,12 +171,11 @@ def _render_patchline(line: object, patcher: Patcher) -> str:
 
     out_types = up._outlet_types(src_box)
     is_signal = src_port < len(out_types) and out_types[src_port] == "signal"
-    # An author-set cord color is deliberate documentation (e.g. a red
-    # feedback path) and wins over the default palette; signal-ness stays
-    # encoded in the stroke width.
-    color = _rgba(getattr(line, "color", None)) or (
-        up.SIGNAL_LINE_COLOR if is_signal else up.LINE_COLOR
-    )
+    # Cables are colored by function (signal vs message) only. Author-set cord
+    # colors are styling against the author's own Max theme — not portable
+    # semantics; the reader derives a path's meaning from analysis, not from
+    # trusting decoration.
+    color = up.SIGNAL_LINE_COLOR if is_signal else up.LINE_COLOR
     width = up.SIGNAL_LINE_WIDTH if is_signal else up.LINE_WIDTH
 
     # Max hides these cords entirely; draw them dashed and faint instead so
@@ -195,10 +194,6 @@ def _render_patchline(line: object, patcher: Patcher) -> str:
         f'stroke-width="{width}" stroke-linecap="round" '
         f'stroke-linejoin="round"{dash} />'
     )
-
-
-def _rgba(seq: object) -> Optional[str]:
-    return up._rgba_to_css(seq)
 
 
 def _is_hidden(obj: object) -> bool:
