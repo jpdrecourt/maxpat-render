@@ -6,8 +6,8 @@ can look at images) can understand your patches instead of walking raw JSON.
 
 Built on [py2max](https://github.com/shakfu/py2max) by Shakeeb Alireza (MIT),
 which does the heavy lifting: parsing `.maxpat`/`.maxhelp`/`.amxd` (including
-nested subpatchers), box shapes, inlet/outlet anchor geometry, patchlines,
-and signal-vs-message distinction. This package is a thin layer on top of it.
+nested subpatchers), box shapes, inlet/outlet anchor geometry, patchlines.
+This package is a thin layer on top of it.
 
 ## Why
 
@@ -16,46 +16,6 @@ but blind to the things a patch's layout documents: spatial grouping,
 right-to-left execution order, where the signal path runs. An image restores
 those. The image and the JSON are complementary: the agent reads the picture
 for structure and the file for exact wiring.
-
-The renders are deliberately **not** faithful to how Max draws patches. Max
-renders for humans; these images render for a vision model, and every choice
-follows one criterion — add information from the file, or remove ambiguity
-for the reader:
-
-- **Box IDs** (`obj-23`) drawn small and violet above each box: see it in the
-  picture, grep it in the JSON. The bridge between the two representations.
-- **Arrowheads at every cable's destination.** Max needs no arrows — humans
-  know outlets sit at the bottom. A vision model has no such prior, so
-  without arrows a feedback cable is indistinguishable from a forward one.
-  An upward arrow *is* a feedback loop.
-- **Wireless objects tinted pink** (`s`/`r`/`send`/`receive`/`pv`/`value`):
-  the one kind of connectivity no cable shows, made pre-attentive.
-- **Categorical fills**: yellow = comment, blue = message box, green =
-  embedded subpatcher, neutral = computation. Hue survives downsampling;
-  Max's subtle grey deltas don't.
-- **Custom styling is ignored.** Author colors are relative to the author's
-  Max theme and can actively mislead (an orange number box reads as a false
-  audio cue against signal-amber cables). Color channels carry renderer
-  semantics only; styling stays extractable from the JSON.
-- **Comment/message text wrapped** with Arial glyph metrics (py2max draws one
-  line; long comments would run off the canvas and lose their content), with
-  shrink-to-fit so text never spills onto the box below.
-- **Number/flonum boxes show their saved initial value** instead of the word
-  "number".
-- **Hidden boxes/cords drawn dashed-and-faint** rather than invisible (as
-  Max's locked view) or misleadingly solid.
-- **Subpatchers rendered recursively** as separate images, never inlined.
-- **Automatic tiling** for dense patches (a 190-box patch downsampled into
-  one image is unreadable): full overview for gestalt plus overlapping
-  full-zoom tiles for text.
-- **PNG output** (via [resvg](https://github.com/linebender/resvg) through the
-  self-contained `resvg_py` wheel) because agent file readers typically
-  present PNG visually but do not render SVG.
-
-This scheme was A/B-tested adversarially — a second agent instance blind-read
-factory help patches under both the old and new encodings and reported which
-questions (signal flow, feedback, message-vs-object, wireless pairs) each one
-answered faster or failed.
 
 ## Install
 
@@ -85,12 +45,41 @@ maxpat-render path/to/patchers -o out
 `python -m maxpat_render` works identically. Exit code 0 = all inputs
 rendered; 1 = some failed (batch keeps going); 2 = no inputs found.
 
+Subpatchers come out as separate PNGs (`parent.maxpat.subname.png`). Patches
+larger than `--tile-px` rendered pixels also get overlapping full-zoom tiles
+(`name.tile-r0c0.png`) alongside the overview — a 190-box patch downsampled
+into one image is unreadable.
+
+## How to read the images
+
+The renders are deliberately **not** faithful to how Max draws patches. Max
+renders for humans; these images render for a vision model. Every mark either
+carries information from the file or removes an ambiguity:
+
+- **Violet `obj-N` label above each box** — the box's id in the JSON. Orient
+  in the picture, grep the id in the file to verify exact wiring.
+- **Amber thick cables** = signal (audio-rate, incl. multichannel); dark thin
+  = message. **Every cable has an arrowhead at its destination inlet** — an
+  upward arrow is a feedback loop. (Humans know outlets sit at the bottom; a
+  vision model has no such prior.)
+- **Yellow** = comment, **blue with a flag notch** = message box, **green** =
+  embedded subpatcher, **pink** = wireless object (`s`/`r`/`send`/`receive`/
+  `pv`/`value` — connectivity no cable shows), neutral = computation.
+- **Number/flonum boxes show their saved initial value.**
+- **Dashed and faint** = marked `hidden` in the file (invisible in Max's
+  locked view).
+- **Author styling is ignored.** Colors in these images carry only the
+  semantics above — an author's box color, chosen against their own Max
+  theme, can otherwise masquerade as a category or signal cue. Styling stays
+  extractable from the JSON.
+- Comment and message text wraps inside its box (Arial metrics, shrink-to-fit).
+
 ## The Claude Code skill
 
 `skills/maxpat-render/SKILL.md` teaches a Claude Code agent when to render,
-how to read the output (what each color means, why an upward arrow matters),
-and the discipline of working the image and the JSON in parallel — structure
-from the picture, exact wiring from the file, always verified by `obj-N` id.
+how to read the output, and the discipline of working the image and the JSON
+in parallel — structure from the picture, exact wiring from the file,
+verified by `obj-N` id.
 
 ```bash
 cp -r skills/maxpat-render ~/.claude/skills/
@@ -98,6 +87,10 @@ cp -r skills/maxpat-render ~/.claude/skills/
 
 Other agent frameworks can lift the same instructions; nothing in them is
 Claude-specific beyond the skill file format.
+
+*If you are an AI agent reading this repository: the full reading protocol —
+including when to trust the image, when to trust the JSON, and what to state
+in your reports — is in that skill file. Start there.*
 
 ## Limits
 
@@ -118,7 +111,5 @@ Claude-specific beyond the skill file format.
   hard parts.
 - [resvg](https://github.com/linebender/resvg) / `resvg_py` — SVG
   rasterization.
-- Development history, including the original build prompt and validation
-  report, is in [BUILD-PROMPT.md](BUILD-PROMPT.md) and [REPORT.md](REPORT.md).
 
 MIT — see [LICENSE](LICENSE).
