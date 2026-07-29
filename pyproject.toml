@@ -1,12 +1,24 @@
 [project]
 name = "maxpat-render"
 version = "0.1.0"
-description = "Render Max/MSP .maxpat/.maxhelp files to PNG images a vision model can read"
+description = "Render Max/MSP .maxpat/.maxhelp files to PNG images an AI vision model can read"
+readme = "README.md"
+license = { file = "LICENSE" }
+authors = [{ name = "Jean-Philippe Drecourt" }]
 requires-python = ">=3.10"
+keywords = ["max", "msp", "maxpat", "max/msp", "llm", "agent", "visualization"]
+classifiers = [
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Topic :: Multimedia :: Sound/Audio",
+]
 dependencies = [
     "py2max>=0.4",
     "resvg_py",
 ]
+
+[project.urls]
+Repository = "https://github.com/jpdrecourt/maxpat-render"
 
 [project.scripts]
 maxpat-render = "maxpat_render.__main__:main"

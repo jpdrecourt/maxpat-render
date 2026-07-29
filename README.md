@@ -1,94 +1,124 @@
 # maxpat-render
 
-Render Max/MSP `.maxpat` / `.maxhelp` files to PNG images that a vision-capable
-model can read. Built as a thin layer over
-[py2max](https://github.com/shakfu/py2max) (MIT), which does the parsing, box
-shapes, port geometry and patchline drawing. This package adds only what
-machine reading needs and py2max lacks:
+Render Max/MSP `.maxpat` / `.maxhelp` files to PNG images designed for an
+**AI vision model** to read — so an LLM agent (Claude Code, or any agent that
+can look at images) can understand your patches instead of walking raw JSON.
 
-- **Box IDs** (`obj-23`) drawn small and violet above each box, linking the
-  image to the JSON: orient in the picture, grep the exact wiring in the file.
-- **Comment and message text wrapping** inside the box rect, using Arial glyph
-  metrics so wrap points match the box heights Max computed. Without this,
-  long comments run off the canvas and their content is lost.
-- **Subpatchers rendered recursively** as separate images
-  (`parent.maxpat.subname.png`), never inlined.
-- **Automatic tiling** for dense patches: anything over `--tile-px` (default
-  4000 px) rendered pixels gets a full overview plus overlapping full-zoom
-  tiles (`name.tile-r0c1.png`), because a 190-box patch downsampled to fit one
-  image is not readable.
-- **PNG output** via resvg (`resvg_py` wheel, no native install needed) —
-  Claude's file reader presents PNG visually but does not render SVG.
-- **File content the JSON carries but upstream drops** (validated against
-  real Max screen captures): segmented cord routing (`midpoints` — straight
-  chords graze unrelated boxes and read as phantom connections),
-  number/flonum boxes showing their saved initial value instead of the word
-  "number", author-set box colors (`bgcolor`; `textcolor` only when it keeps
-  contrast on this light canvas), and hidden boxes/cords drawn
-  dashed-and-faint rather than invisible (Max hides them in locked view) or
-  misleadingly solid. Cables are deliberately colored by *function only*
-  (signal vs message): author cord colors are styling against the author's
-  theme, not portable semantics.
+Built on [py2max](https://github.com/shakfu/py2max) by Shakeeb Alireza (MIT),
+which does the heavy lifting: parsing `.maxpat`/`.maxhelp`/`.amxd` (including
+nested subpatchers), box shapes, inlet/outlet anchor geometry, patchlines,
+and signal-vs-message distinction. This package is a thin layer on top of it.
 
-What py2max already provided and is reused as-is: signal cables drawn thick
-and amber vs thin grey message cables, green signal ports, message-box flag
-shape, comment/UI/subpatcher fills, inlet/outlet anchor geometry.
+## Why
+
+An LLM can't open Max. A `.maxpat` is JSON — unambiguous about connectivity,
+but blind to the things a patch's layout documents: spatial grouping,
+right-to-left execution order, where the signal path runs. An image restores
+those. The image and the JSON are complementary: the agent reads the picture
+for structure and the file for exact wiring.
+
+The renders are deliberately **not** faithful to how Max draws patches. Max
+renders for humans; these images render for a vision model, and every choice
+follows one criterion — add information from the file, or remove ambiguity
+for the reader:
+
+- **Box IDs** (`obj-23`) drawn small and violet above each box: see it in the
+  picture, grep it in the JSON. The bridge between the two representations.
+- **Arrowheads at every cable's destination.** Max needs no arrows — humans
+  know outlets sit at the bottom. A vision model has no such prior, so
+  without arrows a feedback cable is indistinguishable from a forward one.
+  An upward arrow *is* a feedback loop.
+- **Wireless objects tinted pink** (`s`/`r`/`send`/`receive`/`pv`/`value`):
+  the one kind of connectivity no cable shows, made pre-attentive.
+- **Categorical fills**: yellow = comment, blue = message box, green =
+  embedded subpatcher, neutral = computation. Hue survives downsampling;
+  Max's subtle grey deltas don't.
+- **Custom styling is ignored.** Author colors are relative to the author's
+  Max theme and can actively mislead (an orange number box reads as a false
+  audio cue against signal-amber cables). Color channels carry renderer
+  semantics only; styling stays extractable from the JSON.
+- **Comment/message text wrapped** with Arial glyph metrics (py2max draws one
+  line; long comments would run off the canvas and lose their content), with
+  shrink-to-fit so text never spills onto the box below.
+- **Number/flonum boxes show their saved initial value** instead of the word
+  "number".
+- **Hidden boxes/cords drawn dashed-and-faint** rather than invisible (as
+  Max's locked view) or misleadingly solid.
+- **Subpatchers rendered recursively** as separate images, never inlined.
+- **Automatic tiling** for dense patches (a 190-box patch downsampled into
+  one image is unreadable): full overview for gestalt plus overlapping
+  full-zoom tiles for text.
+- **PNG output** (via [resvg](https://github.com/linebender/resvg) through the
+  self-contained `resvg_py` wheel) because agent file readers typically
+  present PNG visually but do not render SVG.
+
+This scheme was A/B-tested adversarially — a second agent instance blind-read
+factory help patches under both the old and new encodings and reported which
+questions (signal flow, feedback, message-vs-object, wireless pairs) each one
+answered faster or failed.
 
 ## Install
 
 ```bash
-git clone https://github.com/shakfu/py2max vendor/py2max
-python -m venv .venv
-.venv/Scripts/pip install -e vendor/py2max -e .
+pip install git+https://github.com/jpdrecourt/maxpat-render
 ```
 
-(`py2max` from PyPI also works if its version ships `Patcher.from_file` and
-`py2max.export.svg`; the vendor clone pins what was tested.)
+Dependencies (`py2max`, `resvg_py`) install automatically. Python ≥ 3.10.
 
 ## Use
 
 ```bash
 # one file
-python -m maxpat_render thing.maxpat -o out
+maxpat-render thing.maxpat -o out
 
 # batch a directory (.maxpat, .maxhelp, .amxd)
-python -m maxpat_render "path/to/patchers" -o out
+maxpat-render path/to/patchers -o out
 
 # options
---zoom 2.0          # raster scale; 2.0 makes 12px text legible to the Read tool
+--zoom 2.0          # raster scale; 2.0 makes 12px text legible to vision models
 --no-ids            # omit obj-N labels
 --no-subpatchers    # skip nested patchers
 --svg               # keep intermediate SVG next to the PNG
---tile-px 4000      # tile threshold; 0 disables tiling
+--tile-px 4000      # tile threshold in rendered pixels; 0 disables tiling
 ```
 
-Exit code 0 = all inputs rendered; 1 = some failed (batch keeps going);
-2 = no inputs found.
+`python -m maxpat_render` works identically. Exit code 0 = all inputs
+rendered; 1 = some failed (batch keeps going); 2 = no inputs found.
 
-## Reading the output
+## The Claude Code skill
 
-- amber thick cables = signal (audio-rate, incl. multichannel); dark thin =
-  message; the arrowhead sits at the destination inlet (an upward arrow is
-  feedback)
-- yellow box = comment; blue (with flag notch) = message box; green =
-  embedded subpatcher; pink = wireless object (send/receive/pv — connectivity
-  no cable shows)
-- dashed faint = marked hidden in the file
-- custom styling (author colors) is ignored entirely: color channels carry
-  renderer semantics only; author styling remains extractable from the JSON
-- violet `obj-N` above a box = its id in the file's JSON (`grep '"obj-N"'`)
-- the title line is the source filename (plus `[p name] (obj-N)` for subpatchers,
-  and tile coordinates when tiled)
+`skills/maxpat-render/SKILL.md` teaches a Claude Code agent when to render,
+how to read the output (what each color means, why an upward arrow matters),
+and the discipline of working the image and the JSON in parallel — structure
+from the picture, exact wiring from the file, always verified by `obj-N` id.
+
+```bash
+cp -r skills/maxpat-render ~/.claude/skills/
+```
+
+Other agent frameworks can lift the same instructions; nothing in them is
+Claude-specific beyond the skill file format.
 
 ## Limits
 
-- **A correct render says nothing about whether the patch behaves correctly.**
-  The image restores spatial grouping, flow direction and gestalt that the
-  JSON hides; connectivity in dense patches is still authoritative only in the
-  JSON. Verify wiring by id, in the file.
+- **A correct render says nothing about whether a patch behaves correctly.**
+  Only Max does.
+- Connectivity in dense regions is ambiguous in any picture — that's what the
+  ids and the JSON are for.
 - Presentation mode is not rendered (patching view only).
-- UI objects are drawn as py2max's affordances (dial, slider, toggle glyphs),
-  not their real Max look; `bpatcher` contents (external files) are not
-  resolved or rendered.
-- Text width is estimated, not measured — wrap points can differ from Max by
-  a word for non-Arial fonts or unusual sizes.
+- `bpatcher`/abstraction contents live in external files and are not resolved;
+  render them separately.
+- Text width is estimated (Arial metrics), so wrap points can differ from Max
+  by a word for other fonts.
+
+## Credits
+
+- [py2max](https://github.com/shakfu/py2max) — Shakeeb Alireza. Parsing and
+  all base SVG geometry. This tool exists because py2max already solved the
+  hard parts.
+- [resvg](https://github.com/linebender/resvg) / `resvg_py` — SVG
+  rasterization.
+- Development history, including the original build prompt and validation
+  report, is in [BUILD-PROMPT.md](BUILD-PROMPT.md) and [REPORT.md](REPORT.md).
+
+MIT — see [LICENSE](LICENSE).
