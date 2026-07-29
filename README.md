@@ -65,8 +65,10 @@ Exit code 0 = all inputs rendered; 1 = some failed (batch keeps going);
 
 ## Reading the output
 
-- amber thick cables = signal (audio-rate); grey thin = message
-- pale yellow box = comment; flag-notched box = message box; blue tint = subpatcher
+- amber thick cables = signal (audio-rate); dark thin = message
+- pale yellow box = comment; pale blue (with flag notch) = message box;
+  pale green = embedded subpatcher; saturated/unusual colors = author-set
+- dashed faint = marked hidden in the file
 - violet `obj-N` above a box = its id in the file's JSON (`grep '"obj-N"'`)
 - the title line is the source filename (plus `[p name] (obj-N)` for subpatchers,
   and tile coordinates when tiled)

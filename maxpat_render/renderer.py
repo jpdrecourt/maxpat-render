@@ -20,6 +20,23 @@ from typing import Iterator, List, Optional, Tuple
 from py2max import Patcher
 from py2max.export import svg as up  # upstream helpers: shapes, ports, lines
 
+# Machine-first palette, overriding upstream's Max-approximation. The reader
+# is a vision model working alongside the JSON, so the image's channels are
+# tuned for what the JSON hides: box category at a glance (hue, which
+# survives downsampling; near-identical greys don't) and spatial grouping
+# (dark strokes on a white canvas keep box edges alive when scaled down).
+# Upstream reads these module globals at call time, so patching them here
+# restyles its shape/port helpers without touching their geometry.
+up.BG_COLOR = "#ffffff"  # white canvas: highest text/edge contrast
+up.BOX_FILL = "#f0f0f0"  # object boxes: neutral, defined by their stroke
+up.BOX_STROKE = "#4a4a4a"  # dark edges are the grouping signal
+up.MESSAGE_FILL = "#d6e8f7"  # messages = blue: data, not computation
+up.COMMENT_FILL = "#fff7bf"  # comments = yellow: prose
+up.SUBPATCHER_FILL = "#d8eed8"  # embedded patchers = green: go look inside
+up.UI_FILL = "#f7f2ea"  # UI widgets: warm off-white, glyph carries meaning
+up.LINE_COLOR = "#3c3c3c"  # message cables darker for the white canvas
+TITLE_COLOR = up.TEXT_COLOR
+
 ID_COLOR = "#7a2d8f"  # violet: absent from the box/cable palette, pops at small size
 ID_FONT_SIZE = 7.0
 LINE_HEIGHT = 1.18  # Max's Arial line spacing; 1.25 made correct wraps overflow
