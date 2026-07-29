@@ -1,0 +1,336 @@
+"""Render .maxpat/.maxhelp files to PNG images a vision model can read.
+
+Built on py2max (parsing, box shapes, port geometry, patchlines). This module
+adds only what py2max's SVG export lacks for machine reading:
+
+- box IDs drawn small and grey above each box, so the image and the JSON can
+  be cross-referenced (see ``obj-23`` in the picture, grep ``obj-23`` in the file)
+- comment and message text wrapped inside the box rect instead of running off
+  the canvas (Max wraps; a single SVG <text> does not)
+- no port dots on comments (Max draws none; py2max draws one)
+- subpatchers rendered recursively as separate images, never inlined
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Iterator, List, Optional, Tuple
+
+from py2max import Patcher
+from py2max.export import svg as up  # upstream helpers: shapes, ports, lines
+
+ID_COLOR = "#7a2d8f"  # violet: absent from the box/cable palette, pops at small size
+ID_FONT_SIZE = 7.0
+LINE_HEIGHT = 1.25
+TITLE_SIZE = 14.0
+
+# Per-glyph advance widths as fractions of font size, from Arial metrics.
+# Uniform averages over-wrap narrow words ("reset" -> "rese/t"); tracking real
+# advances keeps our wrap points aligned with the box heights Max computed,
+# so wrapped comments stay inside the rects the file gives them.
+_GLYPH_W = {}
+for _chars, _w in [
+    ("ijl.,:;'|!", 0.23),
+    ("It()[]{}-\"`", 0.33),
+    ("tf ", 0.28),
+    ("r", 0.34),
+    ("sckvxyz*", 0.50),
+    ("FLTZ", 0.61),
+    ("mM", 0.83),
+    ("w%", 0.72),
+    ("W@", 0.95),
+]:
+    for _c in _chars:
+        _GLYPH_W[_c] = _w
+_W_UPPER = 0.70
+_W_DEFAULT = 0.556  # most lowercase, digits, $ # ~ + = & ?
+
+
+def _text_w(s: str, font_size: float) -> float:
+    """Approximate rendered width of ``s`` in pixels."""
+    total = 0.0
+    for ch in s:
+        w = _GLYPH_W.get(ch)
+        if w is None:
+            w = _W_UPPER if ch.isupper() else _W_DEFAULT
+        total += w
+    return total * font_size
+
+
+# --------------------------------------------------------------------------- #
+# Text wrapping
+# --------------------------------------------------------------------------- #
+def _wrap(text: str, box_w: float, font_size: float) -> List[str]:
+    """Greedy word-wrap to fit ``box_w`` pixels at ``font_size``."""
+    avail = max(20.0, box_w - 7)
+    lines: List[str] = []
+    for para in str(text).splitlines() or [""]:
+        words = para.split(" ")
+        cur = ""
+        for w in words:
+            cand = f"{cur} {w}" if cur else w
+            if _text_w(cand, font_size) <= avail:
+                cur = cand
+                continue
+            if cur:
+                lines.append(cur)
+            # hard-break words longer than a line
+            while _text_w(w, font_size) > avail:
+                cut = max(1, int(len(w) * avail / _text_w(w, font_size)))
+                lines.append(w[:cut])
+                w = w[cut:]
+            cur = w
+        lines.append(cur)
+    return lines
+
+
+def _font_size(box: object) -> float:
+    kw = getattr(box, "_kwds", None)
+    if isinstance(kw, dict):
+        try:
+            fs = float(kw.get("fontsize", 0))
+            if fs > 0:
+                return fs
+        except (TypeError, ValueError):
+            pass
+    return float(up.TEXT_FONT_SIZE)
+
+
+def _wrapped_text_svg(
+    x: float, y: float, w: float, text: str, color: str, font_size: float
+) -> Tuple[str, float]:
+    """Multi-line <text>. Returns (svg, total height used)."""
+    lines = _wrap(text, w, font_size)
+    lh = font_size * LINE_HEIGHT
+    tspans = []
+    for i, line in enumerate(lines):
+        ty = y + font_size + i * lh
+        tspans.append(
+            f'<text x="{x + 4}" y="{ty:.1f}" '
+            f'font-family="{up.TEXT_FONT_FAMILY}" font-size="{font_size}" '
+            f'fill="{color}">{up._escape_text(line)}</text>'
+        )
+    return "\n".join(tspans), len(lines) * lh + 4
+
+
+# --------------------------------------------------------------------------- #
+# Box rendering (delegates to upstream, overrides comments/messages/IDs)
+# --------------------------------------------------------------------------- #
+def _needs_wrap(text: str, w: float, font_size: float) -> bool:
+    # 10% grace: a message box was sized by its author to fit its text, so a
+    # marginal estimate should stay single-line rather than mis-wrap.
+    return _text_w(str(text), font_size) > (w - 7) * 1.10
+
+
+def _comment_overflow(box: object) -> float:
+    """Extra height (px) a wrapped comment needs below its rect, or 0."""
+    r = up._rect_of(box)
+    text = getattr(box, "text", "") or ""
+    if r is None or not text:
+        return 0.0
+    _, _, w, h = r
+    fs = _font_size(box)
+    used = len(_wrap(text, w, fs)) * fs * LINE_HEIGHT + 4
+    return max(0.0, used - h)
+
+
+def _render_box(box: object, show_ids: bool) -> str:
+    r = up._rect_of(box)
+    if r is None:
+        return ""
+    x, y, w, h = r
+    maxclass = getattr(box, "maxclass", "newobj")
+    parts: List[str] = []
+
+    if maxclass == "comment":
+        fill, stroke, text_color = up._box_colors(box)
+        parts.append(up._rect(x, y, w, h, fill, stroke))
+        text = getattr(box, "text", "") or ""
+        if text:
+            svg, _ = _wrapped_text_svg(x, y, w, text, text_color, _font_size(box))
+            parts.append(svg)
+        # no ports: Max draws none on comments
+    elif maxclass == "message" and _needs_wrap(
+        getattr(box, "text", "") or "", w, _font_size(box)
+    ):
+        fill, stroke, text_color = up._box_colors(box)
+        parts.append(up._message_shape(x, y, w, h, fill, stroke))
+        svg, _ = _wrapped_text_svg(
+            x, y, w, getattr(box, "text", ""), text_color, _font_size(box)
+        )
+        parts.append(svg)
+        ports = up._render_ports(box, x, y, w, h)
+        if ports:
+            parts.append(ports)
+    else:
+        parts.append(up._render_box(box, show_ports=True))
+
+    if show_ids:
+        box_id = getattr(box, "id", None)
+        if box_id:
+            parts.append(
+                f'<text x="{x}" y="{y - 2}" font-family="{up.TEXT_FONT_FAMILY}" '
+                f'font-size="{ID_FONT_SIZE}" fill="{ID_COLOR}">'
+                f"{up._escape_text(box_id)}</text>"
+            )
+    return "\n".join(p for p in parts if p)
+
+
+# --------------------------------------------------------------------------- #
+# Document
+# --------------------------------------------------------------------------- #
+def patch_viewbox(patcher: Patcher) -> Tuple[float, float, float, float]:
+    """Upstream viewbox, grown so wrapped comments that run below their rect
+    stay on the canvas."""
+    vx, vy, vw, vh = up._calculate_viewbox(patcher)
+    for box in patcher._boxes:
+        if getattr(box, "maxclass", "") == "comment":
+            r = up._rect_of(box)
+            if r:
+                bottom = r[1] + r[3] + _comment_overflow(box) + up.PADDING
+                vh = max(vh, bottom - vy)
+    return vx, vy, vw, vh
+
+
+
+def build_svg(
+    patcher: Patcher,
+    title: Optional[str] = None,
+    show_ids: bool = True,
+    viewbox: Optional[Tuple[float, float, float, float]] = None,
+) -> str:
+    if viewbox is not None:
+        vx, vy, vw, vh = viewbox
+    else:
+        vx, vy, vw, vh = patch_viewbox(patcher)
+
+    title_h = TITLE_SIZE * 2 if title else 0.0
+    parts: List[str] = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        f'<svg xmlns="http://www.w3.org/2000/svg" '
+        f'viewBox="{vx} {vy - title_h} {vw} {vh + title_h}" '
+        f'width="{vw}" height="{vh + title_h}">',
+        f'<rect x="{vx}" y="{vy - title_h}" width="{vw}" height="{vh + title_h}" '
+        f'fill="{up.BG_COLOR}" />',
+    ]
+    if title:
+        parts.append(
+            f'<text x="{vx + 8}" y="{vy - title_h + TITLE_SIZE + 2}" '
+            f'font-family="{up.TEXT_FONT_FAMILY}" font-size="{TITLE_SIZE}" '
+            f'font-weight="bold" fill="{up.TEXT_COLOR}">{up._escape_text(title)}</text>'
+        )
+
+    parts.append("<!-- patchlines -->")
+    for line in patcher._lines:
+        s = up._render_patchline(line, patcher)
+        if s:
+            parts.append(s)
+
+    parts.append("<!-- boxes -->")
+    for box in patcher._boxes:
+        s = _render_box(box, show_ids)
+        if s:
+            parts.append(s)
+
+    parts.append("</svg>")
+    return "\n".join(parts)
+
+
+# --------------------------------------------------------------------------- #
+# Subpatcher discovery
+# --------------------------------------------------------------------------- #
+def _sanitize(name: str) -> str:
+    return re.sub(r"[^\w.~-]+", "_", name.strip()) or "sub"
+
+
+def iter_patchers(
+    patcher: Patcher, prefix: str
+) -> Iterator[Tuple[str, str, Patcher]]:
+    """Yield (name_chain, title_suffix, patcher) for this patcher and all
+    nested subpatchers, depth-first. Never inlines."""
+    yield prefix, "", patcher
+    for box in patcher._boxes:
+        sub = getattr(box, "subpatcher", None)
+        if sub is None:
+            continue
+        text = str(getattr(box, "text", "") or "")
+        label = text[2:] if text.startswith("p ") else (text or "patcher")
+        name = f"{prefix}.{_sanitize(label)}"
+        box_id = getattr(box, "id", "?")
+        for chain, suffix, p in iter_patchers(sub, name):
+            extra = f" [{text}] ({box_id})" if p is sub else suffix
+            yield chain, extra, p
+
+
+# --------------------------------------------------------------------------- #
+# Entry point
+# --------------------------------------------------------------------------- #
+TILE_OVERLAP = 60.0  # patch-units shared between adjacent tiles, so no box
+# is only ever seen cut in half at a tile seam
+
+
+def render_file(
+    path: Path,
+    out_dir: Path,
+    zoom: float = 2.0,
+    show_ids: bool = True,
+    recurse: bool = True,
+    svg_too: bool = False,
+    tile_px: int = 4000,
+) -> List[Path]:
+    """Render one .maxpat/.maxhelp to PNG(s) in out_dir. Returns paths written.
+
+    A patch whose canvas exceeds ``tile_px`` rendered pixels in either axis is
+    written as the full (downsample-only) overview PLUS a grid of overlapping
+    tiles at full zoom, named ``<name>.tile-r<row>c<col>.png``. ``tile_px=0``
+    disables tiling.
+    """
+    import resvg_py
+
+    patcher = Patcher.from_file(str(path))
+    out_dir.mkdir(parents=True, exist_ok=True)
+    written: List[Path] = []
+
+    def _write(svg: str, stem: str, z: float) -> None:
+        png_path = out_dir / f"{stem}.png"
+        png_path.write_bytes(bytes(resvg_py.svg_to_bytes(svg_string=svg, zoom=z)))
+        written.append(png_path)
+        if svg_too:
+            svg_path = out_dir / f"{stem}.svg"
+            svg_path.write_text(svg, encoding="utf-8")
+            written.append(svg_path)
+
+    targets = list(iter_patchers(patcher, path.name)) if recurse else [
+        (path.name, "", patcher)
+    ]
+    for chain, suffix, p in targets:
+        title = chain + suffix
+        _write(build_svg(p, title=title, show_ids=show_ids), chain, zoom)
+
+        vx, vy, vw, vh = patch_viewbox(p)
+        if not tile_px or (vw * zoom <= tile_px and vh * zoom <= tile_px):
+            continue
+        import math
+
+        cols = max(1, math.ceil(vw * zoom / tile_px))
+        rows = max(1, math.ceil(vh * zoom / tile_px))
+        tw, th = vw / cols, vh / rows
+        for row in range(rows):
+            for col in range(cols):
+                tx = vx + col * tw - (TILE_OVERLAP if col else 0)
+                ty = vy + row * th - (TILE_OVERLAP if row else 0)
+                tvw = tw + (TILE_OVERLAP if col else 0) + (
+                    TILE_OVERLAP if col < cols - 1 else 0
+                )
+                tvh = th + (TILE_OVERLAP if row else 0) + (
+                    TILE_OVERLAP if row < rows - 1 else 0
+                )
+                svg = build_svg(
+                    p,
+                    title=f"{title} — tile r{row}c{col} of {rows}x{cols}",
+                    show_ids=show_ids,
+                    viewbox=(tx, ty, tvw, tvh),
+                )
+                _write(svg, f"{chain}.tile-r{row}c{col}", zoom)
+    return written

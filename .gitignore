@@ -1,0 +1,6 @@
+.venv/
+vendor/
+out/
+scratch/
+__pycache__/
+*.egg-info/

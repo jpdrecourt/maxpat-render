@@ -1,0 +1,19 @@
+[project]
+name = "maxpat-render"
+version = "0.1.0"
+description = "Render Max/MSP .maxpat/.maxhelp files to PNG images a vision model can read"
+requires-python = ">=3.10"
+dependencies = [
+    "py2max>=0.4",
+    "resvg_py",
+]
+
+[project.scripts]
+maxpat-render = "maxpat_render.__main__:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["maxpat_render"]
