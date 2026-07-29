@@ -30,12 +30,32 @@ from py2max.export import svg as up  # upstream helpers: shapes, ports, lines
 up.BG_COLOR = "#ffffff"  # white canvas: highest text/edge contrast
 up.BOX_FILL = "#f0f0f0"  # object boxes: neutral, defined by their stroke
 up.BOX_STROKE = "#4a4a4a"  # dark edges are the grouping signal
-up.MESSAGE_FILL = "#d6e8f7"  # messages = blue: data, not computation
-up.COMMENT_FILL = "#fff7bf"  # comments = yellow: prose
-up.SUBPATCHER_FILL = "#d8eed8"  # embedded patchers = green: go look inside
+up.MESSAGE_FILL = "#bcd9f5"  # messages = blue: data, not computation
+up.COMMENT_FILL = "#fdf3a8"  # comments = yellow: prose
+up.SUBPATCHER_FILL = "#bfe6bf"  # embedded patchers = green: go look inside
 up.UI_FILL = "#f7f2ea"  # UI widgets: warm off-white, glyph carries meaning
 up.LINE_COLOR = "#3c3c3c"  # message cables darker for the white canvas
+WIRELESS_FILL = "#f2cfe8"  # send/receive/pv = pink: invisible connectivity
 TITLE_COLOR = up.TEXT_COLOR
+
+# Objects that connect wirelessly — the one kind of connectivity no cable
+# shows. Spotting these instantly matters more than any styling.
+_WIRELESS = {"s", "send", "r", "receive", "send~", "receive~",
+             "pv", "value", "v", "forward"}
+
+# Audio-rate outlet types. Plain matching against "signal" alone demotes an
+# mc.* patch's main audio path to a thin message cable — the worst possible
+# inversion for a reader.
+_SIGNAL_TYPES = ("signal", "multichannelsignal")
+
+
+def _mc_port_color(types, idx):
+    if idx < len(types) and types[idx] in _SIGNAL_TYPES:
+        return up.SIGNAL_PORT_COLOR
+    return up.MESSAGE_PORT_COLOR
+
+
+up._port_color = _mc_port_color  # upstream checks == "signal" only
 
 ID_COLOR = "#7a2d8f"  # violet: absent from the box/cable palette, pops at small size
 ID_FONT_SIZE = 7.0
@@ -170,7 +190,7 @@ def _render_patchline(line: object, patcher: Patcher) -> str:
     x2, y2 = up._get_port_position(dst_box, dst_port, is_outlet=False)
 
     out_types = up._outlet_types(src_box)
-    is_signal = src_port < len(out_types) and out_types[src_port] == "signal"
+    is_signal = src_port < len(out_types) and out_types[src_port] in _SIGNAL_TYPES
     # Cables are colored by function (signal vs message) only. Author-set cord
     # colors are styling against the author's own Max theme — not portable
     # semantics; the reader derives a path's meaning from analysis, not from
@@ -186,13 +206,36 @@ def _render_patchline(line: object, patcher: Patcher) -> str:
     mids = getattr(line, "midpoints", None)
     if isinstance(mids, (list, tuple)) and len(mids) >= 2:
         it = iter(mids)
-        pts.extend(zip(it, it))  # flat [x, y, x, y, ...] pairs
+        pts.extend((float(mx), float(my)) for mx, my in zip(it, it))
     pts.append((x2, y2))
     points = " ".join(f"{px},{py}" for px, py in pts)
     return (
         f'<polyline points="{points}" fill="none" stroke="{color}" '
         f'stroke-width="{width}" stroke-linecap="round" '
         f'stroke-linejoin="round"{dash} />'
+        + _arrowhead(pts, color)
+    )
+
+
+def _arrowhead(pts: List[Tuple[float, float]], color: str) -> str:
+    """Small triangle at the destination end of a cable.
+
+    Max draws no arrows — humans know outlets are on the bottom. A vision
+    model reading a static image gets no such prior: a cable running upward
+    (feedback) is otherwise indistinguishable from one running down, and
+    feedback is exactly the structure worth noticing.
+    """
+    import math
+
+    (px, py), (dx, dy) = pts[-2], pts[-1]
+    ang = math.atan2(dy - py, dx - px)
+    size = 5.0
+    spread = 0.48  # radians off the shaft, per side
+    p1 = (dx - size * math.cos(ang - spread), dy - size * math.sin(ang - spread))
+    p2 = (dx - size * math.cos(ang + spread), dy - size * math.sin(ang + spread))
+    return (
+        f'<polygon points="{dx},{dy} {p1[0]:.1f},{p1[1]:.1f} '
+        f'{p2[0]:.1f},{p2[1]:.1f}" fill="{color}" />'
     )
 
 
@@ -206,41 +249,13 @@ def _is_hidden(obj: object) -> bool:
 # --------------------------------------------------------------------------- #
 # Box rendering (delegates to upstream, overrides comments/messages/IDs)
 # --------------------------------------------------------------------------- #
-def _luminance(color: object) -> Optional[float]:
-    """Relative luminance of an ``[r,g,b(,a)]`` float list or ``#rrggbb`` hex."""
-    if isinstance(color, str) and color.startswith("#") and len(color) == 7:
-        rgb = [int(color[i : i + 2], 16) / 255 for i in (1, 3, 5)]
-    elif isinstance(color, (list, tuple)) and len(color) >= 3:
-        rgb = [float(c) for c in color[:3]]
-    else:
-        return None
-    r, g, b = rgb
-    return 0.2126 * r + 0.7152 * g + 0.0722 * b
-
-
-def _adopt_colors(box: object) -> None:
-    """Copy author-set color attributes into ``_kwds`` where upstream's
-    ``_box_colors`` looks for them. ``from_dict`` leaves loaded attributes on
-    the instance and ``_kwds`` empty, so without this every user-set color is
-    silently dropped.
-
-    ``textcolor`` is adopted only when it keeps contrast against the effective
-    fill: authors pick text colors against their own Max theme (e.g. white on
-    a dark theme), which can be invisible on this render's light canvas.
-    """
-    kw = getattr(box, "_kwds", None)
-    if not isinstance(kw, dict):
-        return
-    for key in ("bgcolor", "bordercolor"):
-        val = getattr(box, key, None)
-        if val is not None and key not in kw:
-            kw[key] = val
-    tc = getattr(box, "textcolor", None)
-    if tc is not None and "textcolor" not in kw:
-        fill = getattr(box, "bgcolor", None) or up._default_fill(box)
-        lt, lf = _luminance(tc), _luminance(fill)
-        if lt is not None and lf is not None and abs(lt - lf) >= 0.3:
-            kw["textcolor"] = tc
+def _is_wireless(box: object) -> bool:
+    """True for objects that connect wirelessly (send/receive/pv families)."""
+    if getattr(box, "maxclass", "") != "newobj":
+        return False
+    text = str(getattr(box, "text", "") or "")
+    first = text.split(" ", 1)[0] if text else ""
+    return first in _WIRELESS
 
 
 def _number_value(box: object) -> Optional[str]:
@@ -287,11 +302,18 @@ def _render_box(box: object, show_ids: bool) -> str:
         return ""
     x, y, w, h = r
     maxclass = getattr(box, "maxclass", "newobj")
-    _adopt_colors(box)
     parts: List[str] = []
 
     value = _number_value(box) if maxclass in ("number", "flonum") else None
-    if value is not None:
+    if _is_wireless(box):
+        parts.append(up._rect(x, y, w, h, WIRELESS_FILL, up.BOX_STROKE))
+        parts.append(
+            up._text_svg(x, y, h, getattr(box, "text", ""), up.TEXT_COLOR)
+        )
+        ports = up._render_ports(box, x, y, w, h)
+        if ports:
+            parts.append(ports)
+    elif value is not None:
         fill, stroke, text_color = up._box_colors(box)
         parts.append(up._rect(x, y, w, h, fill, stroke))
         parts.append(up._number_glyph(x, y, w, h, stroke))
@@ -384,6 +406,15 @@ def build_svg(
             f'<text x="{vx + 8}" y="{vy - title_h + TITLE_SIZE + 2}" '
             f'font-family="{up.TEXT_FONT_FAMILY}" font-size="{TITLE_SIZE}" '
             f'font-weight="bold" fill="{up.TEXT_COLOR}">{up._escape_text(title)}</text>'
+        )
+
+    if not patcher._boxes:
+        # An empty subpatcher is legitimate (help-file "?" tabs are populated
+        # at runtime); say so, or the blank canvas reads as a render failure.
+        parts.append(
+            f'<text x="{vx + vw / 2}" y="{vy + vh / 2}" text-anchor="middle" '
+            f'font-family="{up.TEXT_FONT_FAMILY}" font-size="{TITLE_SIZE}" '
+            f'fill="#909090">(empty patcher — 0 boxes in file)</text>'
         )
 
     parts.append("<!-- patchlines -->")

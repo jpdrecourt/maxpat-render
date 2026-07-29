@@ -67,10 +67,15 @@ Exit code 0 = all inputs rendered; 1 = some failed (batch keeps going);
 
 ## Reading the output
 
-- amber thick cables = signal (audio-rate); dark thin = message
-- pale yellow box = comment; pale blue (with flag notch) = message box;
-  pale green = embedded subpatcher; saturated/unusual colors = author-set
+- amber thick cables = signal (audio-rate, incl. multichannel); dark thin =
+  message; the arrowhead sits at the destination inlet (an upward arrow is
+  feedback)
+- yellow box = comment; blue (with flag notch) = message box; green =
+  embedded subpatcher; pink = wireless object (send/receive/pv — connectivity
+  no cable shows)
 - dashed faint = marked hidden in the file
+- custom styling (author colors) is ignored entirely: color channels carry
+  renderer semantics only; author styling remains extractable from the JSON
 - violet `obj-N` above a box = its id in the file's JSON (`grep '"obj-N"'`)
 - the title line is the source filename (plus `[p name] (obj-N)` for subpatchers,
   and tile coordinates when tiled)
