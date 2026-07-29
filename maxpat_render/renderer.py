@@ -22,8 +22,9 @@ from py2max.export import svg as up  # upstream helpers: shapes, ports, lines
 
 ID_COLOR = "#7a2d8f"  # violet: absent from the box/cable palette, pops at small size
 ID_FONT_SIZE = 7.0
-LINE_HEIGHT = 1.25
+LINE_HEIGHT = 1.18  # Max's Arial line spacing; 1.25 made correct wraps overflow
 TITLE_SIZE = 14.0
+MIN_FONT = 8.0  # floor for the shrink-to-fit fallback on overflowing comments
 
 # Per-glyph advance widths as fractions of font size, from Arial metrics.
 # Uniform averages over-wrap narrow words ("reset" -> "rese/t"); tracking real
@@ -97,10 +98,26 @@ def _font_size(box: object) -> float:
     return float(up.TEXT_FONT_SIZE)
 
 
+def _fit_font(text: str, w: float, h: float, font_size: float) -> float:
+    """Shrink ``font_size`` (never below MIN_FONT) until the wrapped text fits
+    inside ``h``. Max autosizes comment heights to their text, so when our
+    estimate needs more lines than the rect holds, the estimate is what's
+    wrong — slightly smaller text beats garbled overlap with the box below."""
+    fs = font_size
+    while fs > MIN_FONT:
+        if len(_wrap(text, w, fs)) * fs * LINE_HEIGHT + 4 <= h + 3:
+            return fs
+        fs -= 0.5
+    return fs
+
+
 def _wrapped_text_svg(
-    x: float, y: float, w: float, text: str, color: str, font_size: float
+    x: float, y: float, w: float, text: str, color: str, font_size: float,
+    fit_h: Optional[float] = None,
 ) -> Tuple[str, float]:
     """Multi-line <text>. Returns (svg, total height used)."""
+    if fit_h is not None:
+        font_size = _fit_font(text, w, fit_h, font_size)
     lines = _wrap(text, w, font_size)
     lh = font_size * LINE_HEIGHT
     tspans = []
@@ -130,7 +147,7 @@ def _comment_overflow(box: object) -> float:
     if r is None or not text:
         return 0.0
     _, _, w, h = r
-    fs = _font_size(box)
+    fs = _fit_font(text, w, h, _font_size(box))
     used = len(_wrap(text, w, fs)) * fs * LINE_HEIGHT + 4
     return max(0.0, used - h)
 
@@ -148,7 +165,9 @@ def _render_box(box: object, show_ids: bool) -> str:
         parts.append(up._rect(x, y, w, h, fill, stroke))
         text = getattr(box, "text", "") or ""
         if text:
-            svg, _ = _wrapped_text_svg(x, y, w, text, text_color, _font_size(box))
+            svg, _ = _wrapped_text_svg(
+                x, y, w, text, text_color, _font_size(box), fit_h=h
+            )
             parts.append(svg)
         # no ports: Max draws none on comments
     elif maxclass == "message" and _needs_wrap(
@@ -169,9 +188,12 @@ def _render_box(box: object, show_ids: bool) -> str:
     if show_ids:
         box_id = getattr(box, "id", None)
         if box_id:
+            # halo in the canvas color keeps the label legible when it lands
+            # on a neighboring box's border or another id
             parts.append(
                 f'<text x="{x}" y="{y - 2}" font-family="{up.TEXT_FONT_FAMILY}" '
-                f'font-size="{ID_FONT_SIZE}" fill="{ID_COLOR}">'
+                f'font-size="{ID_FONT_SIZE}" fill="{ID_COLOR}" '
+                f'stroke="{up.BG_COLOR}" stroke-width="2" paint-order="stroke">'
                 f"{up._escape_text(box_id)}</text>"
             )
     return "\n".join(p for p in parts if p)
