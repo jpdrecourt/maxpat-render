@@ -1,5 +1,10 @@
 # maxpat-render
 
+> **This renderer is part of [max-patcher-skill](https://github.com/jpdrecourt/max-patcher-skill)**,
+> a Claude Code skill that also routes and lints patchcords, tests a patch in
+> Max and encodes Copy Compressed blocks. The renderer there draws ports where
+> Max puts them; new work happens in that repository.
+
 Render Max/MSP `.maxpat` / `.maxhelp` files to PNG images designed for an
 **AI vision model** to read — so an LLM agent (Claude Code, or any agent that
 can look at images) can understand your patches instead of walking raw JSON.
